@@ -112,7 +112,7 @@ app.post('/api/form-response', async (req, res) => {
   await save(); res.status(201).json({ ok: true });
 });
 app.get('/api/responses', need, (req, res) => req.user.role === 'admin'
-  ? res.json(db.responses || [])
+  ? res.json((db.responses || []).map(r => ({ ...r, city: (r.answers.City || findByEmail(emailOf(r))?.city || '').trim() })))
   : res.status(403).json({ error: 'Sign in as admin to view responses.' }));
 
 const OLLAMA = process.env.OLLAMA_URL || 'http://localhost:11434';
@@ -135,6 +135,70 @@ app.post('/api/chat', async (req, res) => {
     console.error('Chat failed:', e.message);
     res.status(503).json({ error: 'The AI guide is offline right now.' });
   }
+});
+
+app.get('/api/meetings', (req, res) => {
+  const signedIn = current(req), since = Date.now() - 2 * 3600000;
+  res.json((db.meetings || []).filter(x => Date.parse(x.when) > since)
+    .sort((a, b) => Date.parse(a.when) - Date.parse(b.when))
+    .filter(x => !x.emails || signedIn?.role === 'admin' || x.emails.includes(signedIn?.email))
+    .map(x => !signedIn ? { ...x, place: '' } : x.emails && signedIn.role !== 'admin' ? { ...x, emails: undefined } : x));
+});
+const emailOf = r => String(r.answers.Email || '').trim().toLowerCase();
+const adminOnly = (req, res, next) => req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Sign in as admin to manage meetings.' });
+app.post('/api/meetings', need, adminOnly, async (req, res) => {
+  const title = text(req.body.title, 150), when = text(req.body.when, 40), place = text(req.body.place, 300);
+  if (!title || !place || !(Date.parse(when) > Date.now())) return res.status(400).json({ error: 'Add a title, a future time and a link or venue.' });
+  db.meetings = [...(db.meetings || []), { id: crypto.randomUUID(), title, when, place }].slice(-200);
+  await save(); res.status(201).json({ ok: true });
+});
+app.delete('/api/meetings/:id', need, adminOnly, async (req, res) => {
+  db.meetings = (db.meetings || []).filter(x => x.id !== req.params.id);
+  await save(); res.json({ ok: true });
+});
+
+app.post('/api/reject', need, adminOnly, async (req, res) => {
+  const r = (db.responses || []).find(x => x.id === req.body.id);
+  if (!r || r.status) return res.status(400).json({ error: 'This response was already handled.' });
+  r.status = 'rejected'; await save(); res.json({ ok: true });
+});
+
+const notifyUsers = (emails, body) => {
+  const at = new Date().toISOString();
+  db.messages = [...[...new Set(emails)].map(to => ({ id: crypto.randomUUID(), to, text: body, at, read: false })), ...(db.messages || [])].slice(0, 3000);
+};
+app.get('/api/messages', need, (req, res) => res.json((db.messages || []).filter(m => req.user.role === 'admin' || m.to === req.user.email)));
+app.post('/api/messages/read', need, async (req, res) => {
+  for (const m of db.messages || []) if (m.to === req.user.email) m.read = true;
+  await save(); res.json({ ok: true });
+});
+app.post('/api/messages', need, adminOnly, async (req, res) => {
+  const body = text(req.body.text, 1000), to = text(req.body.to, 120);
+  const group = (db.meetings || []).find(m => m.id === to && m.emails);
+  const emails = group ? group.emails : to.includes('@') ? [to.toLowerCase()] : [];
+  if (!body || !emails.length) return res.status(400).json({ error: 'Choose who to notify and write a message.' });
+  notifyUsers(emails, body); await save(); res.status(201).json({ sent: emails.length });
+});
+
+app.post('/api/approve', need, adminOnly, async (req, res) => {
+  const ids = list(req.body.ids);
+  const picked = (db.responses || []).filter(r => ids.includes(r.id) && !r.status && emailOf(r));
+  if (!picked.length) return res.status(400).json({ error: 'Choose new responses that include an email.' });
+  db.meetings = db.meetings || [];
+  let s = db.meetings.find(x => x.id === req.body.sessionId && x.emails);
+  if (!s) {
+    const title = text(req.body.title, 150), when = text(req.body.when, 40), place = text(req.body.place, 300);
+    if (!title || !place || !(Date.parse(when) > Date.now())) return res.status(400).json({ error: 'Add a group name, a future time and a link or venue.' });
+    s = { id: crypto.randomUUID(), experience: text(req.body.experience, 100), title, when, place, emails: [] };
+    db.meetings.push(s);
+  }
+  for (const r of picked) { r.status = 'approved'; r.group = s.title; }
+  const emails = picked.map(emailOf);
+  s.emails = [...new Set([...s.emails, ...emails])];
+  const time = new Date(s.when).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'short' });
+  notifyUsers(emails, `You are approved for ${s.title}.\nTime: ${time} (IST)\nLink or venue: ${s.place}`);
+  await save();
+  res.json({ ok: true });
 });
 
 app.use(express.static(path.join(root, 'dist')));
