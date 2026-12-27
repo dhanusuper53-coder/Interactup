@@ -8,7 +8,7 @@ export default function Responses() {
   const [picked, setPicked] = useState([]), [f, setF] = useState(blank), [msg, setMsg] = useState("");
   const load = () => Promise.all([api("/responses"), api("/meetings")]).then(([r, m]) => { setRows(r); setSessions(m.filter(x => x.emails)); }).catch(e => setMsg(e.message));
   useEffect(() => { load(); }, []);
-  const folders = [...new Set(rows.map(exp))].sort(), inFolder = rows.filter(r => exp(r) === folder);
+  const folders = [...new Set([...["City meetups", "Domain circles", "Connect Circle", "Mind Nutrients", "InspireTalk", "MVP Testing & Venture Pitching", "Live Projects"], ...rows.map(exp)])].sort(), inFolder = rows.filter(r => exp(r) === folder);
   const cities = [...new Set(inFolder.map(r => r.city).filter(Boolean))].sort(), shown = inFolder.filter(r => !city || r.city === city);
   const open = n => { setFolder(n); setCity(""); setPicked([]); setF(blank); setMsg(""); };
   const approve = e => {
