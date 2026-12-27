@@ -201,6 +201,56 @@ app.post('/api/approve', need, adminOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
+db.projects = db.projects.filter(p => p.id > 1000); // drop the old sample projects
+db.mentors ||= {}; db.founders ||= {}; db.requests ||= [];
+const only = role => (req, res, next) => req.user.role === role ? next() : res.status(403).json({ error: `Sign in as a ${role} to use this.` });
+const phoneOf = v => String(v || '').replace(/\D/g, '').slice(0, 15);
+const words = v => String(v || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+const overlap = (a, b) => words(a).filter(x => words(b).includes(x)).length;
+
+app.post('/api/mentors', need, only('professional'), async (req, res) => {
+  const phone = phoneOf(req.body.phone);
+  if (phone.length < 10) return res.status(400).json({ error: 'Enter your number with country code.' });
+  db.mentors[req.user.id] = { since: db.mentors[req.user.id]?.since || Date.now(), name: req.user.name, role: text(req.body.role, 120), topics: text(req.body.topics, 300), phone };
+  await save(); res.json({ ok: true });
+});
+app.get('/api/mentors', need, (req, res) => ['student', 'admin'].includes(req.user.role)
+  ? res.json(Object.values(db.mentors).sort((a, b) => a.since - b.since))
+  : res.status(403).json({ error: 'Mentor contacts are for students.' }));
+
+app.post('/api/founders', need, only('startup'), async (req, res) => {
+  const b = req.body, phone = phoneOf(b.phone);
+  if (phone.length < 10) return res.status(400).json({ error: 'Enter your number with country code.' });
+  db.founders[req.user.id] = { name: req.user.name, domain: text(b.domain, 80), have: text(b.have, 200), need: text(b.need, 200), city: text(b.city, 80), phone };
+  await save(); res.json({ ok: true });
+});
+const card = id => { const { phone, ...p } = db.founders[id]; return { id, ...p }; };
+app.get('/api/founders/matches', need, only('startup'), (req, res) => {
+  const me = db.founders[req.user.id];
+  if (!me) return res.json([]);
+  const score = p => 3 * overlap(me.need, p.have) + 2 * overlap(p.need, me.have) + 2 * overlap(me.domain, p.domain) + overlap(me.city, p.city);
+  res.json(Object.entries(db.founders).filter(([id]) => id !== req.user.id)
+    .map(([id, p]) => [score(p), id]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 3).map(x => card(x[1])));
+});
+app.post('/api/founders/interest', need, only('startup'), async (req, res) => {
+  const me = db.founders[req.user.id], to = String(req.body.id);
+  if (!me || !db.founders[to] || to === req.user.id) return res.status(400).json({ error: 'Save your profile first.' });
+  if (db.requests.some(r => r.from === req.user.id && r.to === to)) return res.status(409).json({ error: 'You already sent interest.' });
+  db.requests.push({ from: req.user.id, to, status: 'pending' });
+  notifyUsers([db.accounts[to].email], `${me.name} is interested in connecting.\nField: ${me.domain}\nSkills: ${me.have}\nOpen Find a co-founder to accept.`);
+  await save(); res.json({ ok: true });
+});
+app.get('/api/founders/requests', need, only('startup'), (req, res) =>
+  res.json(db.requests.filter(r => r.to === req.user.id && r.status === 'pending').map(r => card(r.from))));
+app.post('/api/founders/accept', need, only('startup'), async (req, res) => {
+  const r = db.requests.find(x => x.from === req.body.id && x.to === req.user.id && x.status === 'pending');
+  if (!r) return res.sendStatus(400);
+  r.status = 'accepted';
+  for (const [a, b] of [[r.from, r.to], [r.to, r.from]])
+    notifyUsers([db.accounts[a].email], `You are connected with ${db.founders[b].name}.\nWhatsApp: https://wa.me/${db.founders[b].phone}`);
+  await save(); res.json({ ok: true });
+});
+
 app.use(express.static(path.join(root, 'dist')));
 app.use('/api', (req, res) => res.sendStatus(404));
 app.listen(process.env.PORT || 3001, () => console.log('InteractUp running on port ' + (process.env.PORT || 3001)));
